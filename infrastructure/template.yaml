@@ -1,0 +1,293 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Blanket Run MVP - Serverless NGO Blanket Coordination Platform
+  (API Gateway + AWS Lambda Node.js 22.x + Amazon DynamoDB)
+
+Parameters:
+  StageName:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: Deployment environment stage name
+  AllowedOrigin:
+    Type: String
+    Default: "'*'"
+    Description: >
+      CORS Access-Control-Allow-Origin value (single-quoted for SAM Api Cors, e.g. "'https://main.xxxx.amplifyapp.com'")
+  AllowedOriginEnv:
+    Type: String
+    Default: "*"
+    Description: Raw origin header returned by Lambda responses
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Timeout: 10
+    MemorySize: 256
+    CodeUri: ../backend
+    Architectures:
+      - arm64
+    Environment:
+      Variables:
+        INVENTORY_TABLE: !Ref InventoryTable
+        REQUESTS_TABLE: !Ref RequestsTable
+        DELIVERIES_TABLE: !Ref DeliveriesTable
+        ALLOWED_ORIGIN: !Ref AllowedOriginEnv
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # ============================================================================
+  # Amazon API Gateway (REST API with CORS)
+  # ============================================================================
+  BlanketRunApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub "blanket-run-api-${StageName}"
+      StageName: !Ref StageName
+      Cors:
+        AllowMethods: "'GET,POST,PATCH,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: !Ref AllowedOrigin
+
+  # ============================================================================
+  # Amazon DynamoDB Tables (On-Demand Billing)
+  # ============================================================================
+  InventoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "BlanketRun-${StageName}-Inventory"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: itemId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: itemId
+          KeyType: HASH
+
+  RequestsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "BlanketRun-${StageName}-Requests"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: requestId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: requestId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: StatusCreatedAtIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  DeliveriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "BlanketRun-${StageName}-Deliveries"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: deliveryId
+          AttributeType: S
+        - AttributeName: status
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: deliveryId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: StatusCreatedAtIndex
+          KeySchema:
+            - AttributeName: status
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ============================================================================
+  # AWS Lambda Functions (Least-Privilege IAM)
+  # ============================================================================
+  HealthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/health.handler
+      Events:
+        GetHealth:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /health
+            Method: GET
+
+  DashboardStatsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/dashboard.getDashboardStats
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref InventoryTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref RequestsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref DeliveriesTable
+      Events:
+        GetDashboardStats:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /dashboard/stats
+            Method: GET
+
+  GetInventoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/inventory.getInventory
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref InventoryTable
+      Events:
+        GetInventory:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /inventory
+            Method: GET
+
+  AddInventoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/inventory.addInventory
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref InventoryTable
+      Events:
+        AddInventory:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /inventory
+            Method: POST
+
+  ListRequestsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/requests.listRequests
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref RequestsTable
+      Events:
+        ListRequests:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /requests
+            Method: GET
+
+  CreateRequestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/requests.createRequest
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RequestsTable
+      Events:
+        CreateRequest:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /requests
+            Method: POST
+
+  ReviewRequestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/requests.reviewRequest
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref RequestsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref InventoryTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DeliveriesTable
+      Events:
+        ReviewRequest:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /requests/{requestId}/review
+            Method: POST
+
+  ListDeliveriesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/deliveries.listDeliveries
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref DeliveriesTable
+      Events:
+        ListDeliveries:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /deliveries
+            Method: GET
+
+  ClaimDeliveryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/deliveries.claimDelivery
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DeliveriesTable
+      Events:
+        ClaimDelivery:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /deliveries/{deliveryId}/claim
+            Method: POST
+
+  UpdateDeliveryStatusFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: src/handlers/deliveries.updateDeliveryStatus
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DeliveriesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref InventoryTable
+      Events:
+        UpdateDeliveryStatus:
+          Type: Api
+          Properties:
+            RestApiId: !Ref BlanketRunApi
+            Path: /deliveries/{deliveryId}/status
+            Method: PATCH
+
+Outputs:
+  ApiBaseUrl:
+    Description: API Gateway endpoint URL to configure as VITE_API_BASE_URL in AWS Amplify
+    Value: !Sub "https://${BlanketRunApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"
+  InventoryTableName:
+    Description: DynamoDB Inventory table name
+    Value: !Ref InventoryTable
+  RequestsTableName:
+    Description: DynamoDB Requests table name
+    Value: !Ref RequestsTable
+  DeliveriesTableName:
+    Description: DynamoDB Deliveries table name
+    Value: !Ref DeliveriesTable
