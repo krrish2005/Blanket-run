@@ -36,6 +36,7 @@ Globals:
         INVENTORY_TABLE: !Ref InventoryTable
         REQUESTS_TABLE: !Ref RequestsTable
         DELIVERIES_TABLE: !Ref DeliveriesTable
+        DYNAMODB_ENDPOINT: ""
         ALLOWED_ORIGIN: !Ref AllowedOriginEnv
         NODE_OPTIONS: --enable-source-maps
 

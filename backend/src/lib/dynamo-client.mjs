@@ -29,6 +29,11 @@ export function getDynamoDocumentClient() {
 
   if (process.env.DYNAMODB_ENDPOINT) {
     clientConfig.endpoint = process.env.DYNAMODB_ENDPOINT;
+    // Use static local credentials for DynamoDB Local so SAM Local works without real AWS credentials.
+    clientConfig.credentials = {
+      accessKeyId: "local",
+      secretAccessKey: "local"
+    };
   }
 
   const rawClient = new DynamoDBClient(clientConfig);
