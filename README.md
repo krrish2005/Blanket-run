@@ -1,194 +1,147 @@
-# Blanket Run
+# 🧣 Blanket Run
 
-**Winter Relief NGO Coordination Platform** — built for **WeMakeDevs AWS Winter Hacks 2026**.
+### Winter Relief NGO Coordination Platform
 
-Blanket Run helps NGOs manage donated blanket inventory, review urgent shelter requests, and coordinate volunteer deliveries with atomic claim protection so two volunteers never claim the same delivery run.
+**Blanket Run** is a community-driven platform designed to help NGOs coordinate blanket donations, manage shelter requests, and organize volunteer deliveries during winter.
 
----
-
-## Architecture
-
-```
-+-----------------------+        HTTPS (REST)        +-------------------------+
-|  React + Vite UI      | -------------------------> |  Amazon API Gateway     |
-|  (AWS Amplify Hosting)|                            |  (CORS + REST Routes)   |
-+-----------------------+                            +-----------+-------------+
-                                                                 |
-                                                                 v
-                                                     +-------------------------+
-                                                     |  AWS Lambda (Node 22.x) |
-                                                     |  AWS SDK v3             |
-                                                     +-----------+-------------+
-                                                                 |
-                                      +--------------------------+--------------------------+
-                                      |                          |                          |
-                                      v                          v                          v
-                           +--------------------+    +--------------------+    +--------------------+
-                           | InventoryTable     |    | RequestsTable      |    | DeliveriesTable    |
-                           | PK: itemId         |    | PK: requestId      |    | PK: deliveryId     |
-                           |                    |    | GSI: StatusCreated |    | GSI: StatusCreated |
-                           +--------------------+    +--------------------+    +--------------------+
-```
-
-### DynamoDB Access Patterns & Concurrency Safety
-
-1. **Inventory (`BlanketRun-<stage>-Inventory`)**
-   - `PK: itemId` (`FLEECE`, `WOOL`, `EMERGENCY_FOIL`, `QUILT`)
-   - `addInventory`: Atomic `ADD` / `if_not_exists` update on `quantityAvailable`.
-2. **Shelter Requests (`BlanketRun-<stage>-Requests`)**
-   - `PK: requestId`
-   - `GSI: StatusCreatedAtIndex` (`status` HASH, `createdAt` RANGE) for fast `PENDING` / `APPROVED` / `REJECTED` filtering.
-   - `approveRequest`: Uses `TransactWriteCommand` across all 3 tables:
-     - Updates request `PENDING -> APPROVED` (fails if already reviewed).
-     - Decrements `quantityAvailable` and increments `quantityAllocated` on `InventoryTable` with `ConditionExpression: "attribute_exists(itemId) AND quantityAvailable >= :qty"`.
-     - Inserts a new `AVAILABLE` delivery record into `DeliveriesTable`.
-3. **Volunteer Deliveries (`BlanketRun-<stage>-Deliveries`)**
-   - `PK: deliveryId`
-   - `GSI: StatusCreatedAtIndex` (`status` HASH, `createdAt` RANGE).
-   - `claimDelivery`: Uses an atomic DynamoDB `UpdateCommand` with:
-     ```
-     ConditionExpression: "attribute_exists(deliveryId) AND #status = :available AND attribute_not_exists(volunteerId)"
-     ```
-     If two volunteers submit claims simultaneously, the second request triggers `ConditionalCheckFailedException` and returns `409 Conflict`.
-   - `updateDeliveryStatus`: Enforces strict state machine transitions (`ASSIGNED -> PICKED_UP -> DELIVERED`) with conditional status checks; completing `DELIVERED` atomically shifts blanket count from `quantityAllocated` to `quantityDelivered`.
+The goal is simple: get donated blankets to people who need them through a more organized and transparent process.
 
 ---
 
-## Project Structure
+## 🚀 Key Features
 
+- **Inventory Management:** Track donated blankets and available stock.
+- **Shelter Requests:** Submit and manage requests from shelters based on urgency.
+- **Request Approval:** Approve or reject shelter requests while managing inventory allocation.
+- **Volunteer Coordination:** Allow volunteers to claim available delivery tasks.
+- **Duplicate Claim Protection:** Prevent multiple volunteers from claiming the same delivery.
+- **Delivery Tracking:** Track delivery progress from assignment to successful delivery.
+- **Dashboard:** View inventory, requests, and delivery statistics.
+
+## 🛠️ Tech Stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | React, Vite, JavaScript |
+| Backend | Node.js, AWS Lambda |
+| Cloud Architecture | AWS SAM, API Gateway |
+| Database | Amazon DynamoDB |
+| SDK | AWS SDK for JavaScript v3 |
+| Local Development | Docker, DynamoDB Local |
+| Testing | Node.js Test Runner |
+| Version Control | Git, GitHub |
+
+## 🏗️ Architecture
+
+```text
+React + Vite Frontend
+        |
+        v
+REST API
+        |
+        v
+AWS Lambda Handlers
+        |
+        v
+Repository Layer
+        |
+        v
+DynamoDB / Local Storage
 ```
-Blanket Run/
-├── amplify.yml                        # AWS Amplify build configuration for frontend/
-├── .env.example                       # Reference environment variables (no secrets)
-├── .gitignore
-├── docs/
-│   └── API.md                         # Endpoint specs and sample payloads
-├── infrastructure/
-│   ├── template.yaml                  # AWS SAM template (API Gateway, Lambdas, DynamoDB, IAM, CORS)
-│   └── samconfig.toml.example         # Example SAM deploy configuration
+
+The application is designed around serverless AWS architecture. Local development and testing can be performed without deploying resources to an AWS account.
+
+## 📂 Project Structure
+
+```text
+Blanket-run/
 ├── backend/
-│   ├── package.json
-│   ├── .env.example
 │   ├── src/
-│   │   ├── config/constants.mjs       # Blanket catalog, urgency levels, statuses, transitions
-│   │   ├── handlers/                  # AWS Lambda handlers (health, dashboard, inventory, requests, deliveries)
+│   │   ├── handlers/
 │   │   ├── lib/
-│   │   │   ├── dynamo-client.mjs      # AWS SDK v3 DynamoDBDocumentClient factory
-│   │   │   ├── http.mjs               # API Gateway response helpers, CORS, error mapping
-│   │   │   ├── memory-store.mjs       # In-memory store with DynamoDB-equivalent conditional checks
-│   │   │   ├── repository.mjs         # DynamoDBRepository + MemoryRepository selector
-│   │   │   └── validation.mjs         # Strict input & status transition validators
-│   │   ├── services/blanketRunService.mjs
-│   │   └── local-server.mjs           # Local HTTP server invoking the real Lambda handlers
+│   │   ├── services/
+│   │   └── config/
 │   └── tests/
-│       └── blanketRunService.test.mjs # Node test suite (including concurrent claim race test)
-└── frontend/
-    ├── package.json
-    ├── .env.example
-    ├── index.html
-    ├── vite.config.js
-    └── src/
-        ├── App.jsx
-        ├── constants.js
-        ├── main.jsx
-        ├── services/
-        │   ├── apiClient.js           # Real API client (never silently falls back to demo data)
-        │   └── demoClient.js          # Explicit Browser Demo Mode client when VITE_API_BASE_URL is unset
-        ├── styles/theme.css
-        └── components/
-            ├── OverviewPanel.jsx
-            ├── InventoryPanel.jsx
-            ├── RequestsPanel.jsx
-            └── DeliveriesPanel.jsx
+├── frontend/
+│   └── src/
+│       ├── components/
+│       └── services/
+├── infrastructure/
+│   └── template.yaml
+├── docs/
+├── .env.example
+├── .gitignore
+├── amplify.yml
+└── README.md
 ```
 
----
+## ⚙️ Local Setup
 
-## Local Development Setup (Windows PowerShell)
+### Prerequisites
 
-**Prerequisites:** Node.js `22.x` or newer (tested on Node `24.14.1` / npm `11.11.0`).
+- Node.js 22+
+- npm
+- Docker Desktop
+- AWS SAM CLI
 
-### 1. Install Dependencies
+### 1. Clone the repository
 
-```powershell
+```bash
+git clone https://github.com/krrish2005/Blanket-run.git
+cd Blanket-run
+```
+
+### 2. Install dependencies
+
+```bash
 cd backend
 npm install
-cd ..\frontend
+
+cd ../frontend
 npm install
-cd ..
 ```
 
-### 2. Run Backend Tests
+### 3. Run backend tests
 
-```powershell
+```bash
 cd backend
 npm test
 ```
 
-### 3. Run Locally (Recommended: Local Lambda API Server + Frontend)
+### 4. Start the frontend
 
-Open **Terminal 1** (Local Lambda API Server using in-memory store — clearly labeled as NOT AWS):
-
-```powershell
-cd backend
-npm run dev
-```
-
-Open **Terminal 2** (React + Vite Frontend):
-
-```powershell
+```bash
 cd frontend
-Copy-Item .env.example .env
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser.
-The top banner will clearly state:
-`LOCAL API MODE — Connected to local Lambda server (http://localhost:4000) using in-memory simulation (NOT AWS DynamoDB)`.
+For the local Lambda API and DynamoDB Local workflow, follow the environment configuration and instructions in the `infrastructure/` folder.
 
-### Alternative: Browser-Only Demo Mode (No Backend Running)
+## 🔒 Reliability & Data Integrity
 
-If `frontend/.env` does **not** exist (or `VITE_API_BASE_URL` is blank), the frontend automatically starts in **LOCAL DEMO MODE (Browser In-Memory)** using `localStorage` with a prominent amber warning banner and a **Reset Demo Data** button.
+Blanket Run includes backend safeguards designed to:
 
-> **Safety Rule:** If `VITE_API_BASE_URL` *is* set and the server is unreachable, the UI shows an explicit `API DISCONNECTED` error and **never** silently substitutes fake demo data.
+- Prevent duplicate volunteer claims.
+- Validate shelter request status transitions.
+- Prevent inventory from being allocated beyond available stock.
+- Track delivery status through defined stages.
 
----
+## ☁️ AWS Deployment
 
-## AWS Deployment Guide (Not Yet Deployed)
+The project includes AWS SAM infrastructure configuration and an AWS Amplify build configuration.
 
-When you are ready to deploy to your AWS account:
+**AWS cloud deployment is not yet completed.** The repository contains the deployment configuration for future deployment.
 
-### Prerequisites
-- [AWS CLI](https://aws.amazon.com/cli/) configured (`aws configure`)
-- [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html) installed
-- An AWS account with permissions for CloudFormation, Lambda, API Gateway, DynamoDB, IAM, and S3
+## 🎯 Project Goal
 
-### Deploy Backend with AWS SAM
+To make winter relief coordination more efficient by connecting donation inventory, shelters, and volunteers through one platform.
 
-```powershell
-cd infrastructure
-sam validate --template template.yaml
-sam build --template template.yaml
-sam deploy --guided
-```
+## 👨‍💻 Developer
 
-Copy the `ApiBaseUrl` output value from the SAM deploy summary (e.g., `https://abc123.execute-api.us-east-1.amazonaws.com/dev`).
+**Krrish Malhotra**
 
-### Deploy Frontend with AWS Amplify
-
-1. Push this repository to GitHub / GitLab / CodeCommit.
-2. In **AWS Amplify Console**, click **Create new app** → connect your repository.
-3. Amplify automatically detects `amplify.yml` (`appRoot: frontend`).
-4. Under **Environment variables**, add:
-   - `VITE_API_BASE_URL` = `<your ApiBaseUrl from SAM output>`
-5. Trigger a build and verify the top banner in the deployed app displays **`LIVE AWS MODE`**.
+GitHub: https://github.com/krrish2005
 
 ---
 
-## Remaining Steps Required Before Real AWS Deployment
-
-1. Configure local AWS CLI credentials (`aws configure`) and verify target AWS region (`us-east-1` or your preferred region).
-2. Install AWS SAM CLI and run `sam validate` / `sam build` / `sam deploy --guided` from `infrastructure/`.
-3. Seed initial blanket inventory items via `POST /inventory` (or the Inventory UI tab) after deploying DynamoDB tables, since new DynamoDB tables start empty.
-4. Restrict CORS in `infrastructure/template.yaml` (`AllowedOrigin` & `AllowedOriginEnv` parameters) from `*` to your Amplify app URL once your Amplify domain is provisioned.
-5. (Optional post-hackathon) Add Amazon Cognito authentication on API Gateway routes so NGO coordinators and volunteers have separate authenticated roles.
+Built with ❤️ for **WeMakeDevs AWS Winter Hacks 2026**.
